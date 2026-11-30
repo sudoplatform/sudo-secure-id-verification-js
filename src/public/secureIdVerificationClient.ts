@@ -6,6 +6,7 @@
 
 import {
   DefaultLogger,
+  FatalError,
   IllegalArgumentError,
   Logger,
   NotSignedInError,
@@ -20,23 +21,46 @@ import {
   getIdentityVerificationServiceConfig,
   IdentityVerificationServiceConfig,
 } from '../private/config'
+import {
+  DefaultDigitalCredentialBrowser,
+  DigitalCredentialBrowser,
+  DigitalCredentialGetRequest,
+} from '../private/digitalCredential/digitalCredentialBrowser'
+import {
+  parseDigitalCredentialRequests,
+  serializePresentedCredential,
+  SERVICE_DIGITAL_CREDENTIAL_PROTOCOLS,
+  toPresentationError,
+} from '../private/digitalCredential/digitalCredentialPresentation'
+import { DigitalCredentialFlow } from '../gen/graphql-types'
 import { SudoSecureIdVerificationClientPrivateOptions } from '../private/privateOptions'
+import { DigitalCredentialResidentialAddressTransformer } from '../private/transformers/digitalCredentialResidentialAddressTransformer'
 import { VerifiedIdentityTransformer } from '../private/transformers/verifiedIdentityTransformer'
 import { VerifyIdentityDocumentInputTransformer } from '../private/transformers/verifyIdentityDocumentInputTransformer'
 import { VerifyIdentityInputTransformer } from '../private/transformers/verifyIdentityInputTransformer'
 import { IdentityDocumentCaptureInfoTransformer } from '../private/transformers/idDocumentCaptureInfoTransformer'
 import {
+  DigitalCredentialResidentialAddress,
+  DigitalCredentialVerificationOutcome,
+  DigitalCredentialVerificationRequest,
   IdDocumentCaptureInitiationInfo,
   IdentityDataProcessingConsentContent,
   IdentityDataProcessingConsentContentInput,
   IdentityDataProcessingConsentInput,
   IdentityDataProcessingConsentResponse,
   IdentityDataProcessingConsentStatus,
+  PendingDigitalCredentialVerification,
   VerificationMethod,
   VerifiedIdentity,
   VerifyIdentityDocumentInput,
   VerifyIdentityInput,
+  VerifyIdentityWithDigitalCredentialOptions,
 } from './types'
+import {
+  DigitalCredentialNotSupportedError,
+  DigitalCredentialRequestExpiredError,
+  DigitalCredentialRequestFailedError,
+} from './errors'
 import { SudoSecureIdVerificationClientOptions } from './types/sudoIdentityVerificationClientOptions'
 import { IdentityDataProcessingConsentContentTransformer } from '../private/transformers/identityDataProcessingConsentContentTransformer'
 import { IdentityDataProcessingConsentStatusTransformer } from '../private/transformers/identityDataProcessingConsentStatusTransformer'
@@ -132,6 +156,24 @@ export interface SudoSecureIdVerificationClient {
   isConsentRequiredForVerification(): Promise<boolean>
 
   /**
+   * Retrieves whether identity can be verified with a digital credential,
+   * such as a mobile driver's licence, in this browser. True when the service
+   * accepts digital credentials and the browser exposes the Digital
+   * Credentials API with a protocol the service requests credentials in.
+   *
+   * Does not reveal whether the user holds a credential; browsers deliberately
+   * make that undetectable.
+   *
+   * @returns Boolean
+   *
+   * @throws NotSignedInError
+   * @throws UnknownGraphQLError
+   * @throws ServiceError
+   * @throws FatalError
+   */
+  isDigitalCredentialVerificationAvailable(): Promise<boolean>
+
+  /**
    * Queries the current identity verification status for the signed in user.
    *
    * @returns Verified identity results.
@@ -220,6 +262,119 @@ export interface SudoSecureIdVerificationClient {
   initiateIdentityDocumentCapture(): Promise<IdDocumentCaptureInitiationInfo>
 
   /**
+   * Fetches a digital credential presentation request bound to the page's
+   * origin, filtered to the protocols this browser supports.
+   *
+   * Call this ahead of the user's click, then call
+   * {@link verifyIdentityWithDigitalCredential} from the click handler, so that
+   * the browser's credential prompt opens within the click's user activation.
+   * While a request is pending, the service returns the same request again,
+   * so calling this again before `expiresAt` is cheap.
+   *
+   * @returns The prepared request.
+   *
+   * @throws NotSignedInError
+   * @throws {@link DigitalCredentialNotSupportedError}
+   *     if this browser cannot present a digital credential for the service.
+   * @throws {@link IdentityAlreadyVerifiedError}
+   * @throws {@link IdentityCaptureRetriesExceededError}
+   * @throws {@link UnsupportedVerificationMethodError}
+   *     if the service does not accept digital credentials.
+   * @throws {@link ConsentRequiredError}
+   * @throws IllegalArgumentError
+   *     if the service does not permit the page's origin.
+   * @throws UnknownGraphQLError
+   * @throws ServiceError
+   * @throws FatalError
+   */
+  prepareDigitalCredentialVerification(): Promise<DigitalCredentialVerificationRequest>
+
+  /**
+   * Presents a prepared request through the browser's credential prompt, then
+   * submits the presented credential to the service for verification.
+   *
+   * Must be called synchronously from a user gesture handler, such as a click
+   * handler, without awaiting anything first: browsers only open the prompt
+   * within the gesture's user activation.
+   *
+   * A successful verification completes identity verification on its own;
+   * {@link verifyIdentity} is not required.
+   *
+   * Where the service requires a residential address and the presented
+   * credential carries none, such as a Google Wallet ID pass, the outcome is
+   * `residentialAddressRequired`. Collect the user's address and pass the
+   * outcome's `pending` verification to
+   * {@link completeDigitalCredentialVerification}.
+   *
+   * @param {DigitalCredentialVerificationRequest} request
+   *     A request returned by {@link prepareDigitalCredentialVerification}.
+   * @param {VerifyIdentityWithDigitalCredentialOptions} options
+   *     Abort signal for the browser's credential prompt.
+   *
+   * @returns Verification outcome.
+   *
+   * @throws NotSignedInError
+   * @throws IllegalArgumentError
+   *     if the request was not returned by
+   *     {@link prepareDigitalCredentialVerification}.
+   * @throws {@link DigitalCredentialRequestExpiredError}
+   * @throws {@link DigitalCredentialCancelledError}
+   * @throws {@link DigitalCredentialRequestFailedError}
+   * @throws {@link DigitalCredentialVerificationFailedError}
+   * @throws {@link DigitalCredentialIssuerNotTrustedError}
+   * @throws {@link DigitalCredentialNotAcceptedError}
+   * @throws {@link DigitalCredentialNoLongerValidError}
+   * @throws {@link UnsupportedCountryError}
+   * @throws {@link RequiredIdentityInformationNotProvidedError}
+   *     if the request's presentations were submitted without a residential
+   *     address too many times; prepare a new request.
+   * @throws UnknownGraphQLError
+   * @throws ServiceError
+   * @throws FatalError
+   */
+  verifyIdentityWithDigitalCredential(
+    request: DigitalCredentialVerificationRequest,
+    options?: VerifyIdentityWithDigitalCredentialOptions,
+  ): Promise<DigitalCredentialVerificationOutcome>
+
+  /**
+   * Completes a digital credential verification that requires the user's
+   * residential address, by submitting the presentation again with the
+   * address. The user does not present a credential again.
+   *
+   * The service verifies the address against the identity verification
+   * provider's records, using the name and date of birth from the credential.
+   *
+   * @param {PendingDigitalCredentialVerification} pending
+   *     The pending verification from a `residentialAddressRequired` outcome
+   *     of {@link verifyIdentityWithDigitalCredential}.
+   * @param {DigitalCredentialResidentialAddress} address
+   *     The user's residential address.
+   *
+   * @returns Verified identity results, which are unverified if the address
+   *     was not verified.
+   *
+   * @throws NotSignedInError
+   * @throws IllegalArgumentError
+   *     if the pending verification was not returned by
+   *     {@link verifyIdentityWithDigitalCredential}, or the
+   *     address omits a required field; a corrected address may be submitted
+   *     again.
+   * @throws {@link DigitalCredentialRequestExpiredError}
+   *     if the pending verification has expired; prepare a new request.
+   * @throws {@link UnsupportedCountryError}
+   *     if the address is not in a supported country; it may be corrected and
+   *     submitted again.
+   * @throws UnknownGraphQLError
+   * @throws ServiceError
+   * @throws FatalError
+   */
+  completeDigitalCredentialVerification(
+    pending: PendingDigitalCredentialVerification,
+    address: DigitalCredentialResidentialAddress,
+  ): Promise<VerifiedIdentity>
+
+  /**
    * Retrieves the content for identity data processing consent, for a given preferred language
    * (in RFC 5646 format) and content type.
    *
@@ -280,14 +435,13 @@ export interface SudoSecureIdVerificationClient {
 /**
  * Implementation of Secure ID Verification client.
  */
-export class DefaultSudoSecureIdVerificationClient
-  implements SudoSecureIdVerificationClient
-{
+export class DefaultSudoSecureIdVerificationClient implements SudoSecureIdVerificationClient {
   private readonly sudoUserClient: SudoUserClient
   private readonly apiClient: ApiClient
   private readonly identityVerificationServiceConfig: IdentityVerificationServiceConfig
   private readonly signInGuard: SignInGuard
   private readonly logger: Logger
+  private readonly digitalCredentialBrowser: DigitalCredentialBrowser
 
   /**
    * Initializes the Secure ID Verification client.
@@ -315,6 +469,9 @@ export class DefaultSudoSecureIdVerificationClient
     this.apiClient = privateOptions.apiClient ?? new ApiClient()
     this.signInGuard =
       privateOptions.signInGuard ?? new SignInGuard(this.sudoUserClient)
+    this.digitalCredentialBrowser =
+      privateOptions.digitalCredentialBrowser ??
+      new DefaultDigitalCredentialBrowser()
   }
 
   /**
@@ -433,6 +590,38 @@ export class DefaultSudoSecureIdVerificationClient
     const capabilities = await this.apiClient.getCapabilities()
     return capabilities.consentRequired
   }
+
+  /**
+   * Retrieves whether identity can be verified with a digital credential in
+   * this browser.
+   *
+   * @returns Boolean
+   *
+   * @throws NotSignedInError
+   * @throws UnknownGraphQLError
+   * @throws ServiceError
+   * @throws FatalError
+   */
+  async isDigitalCredentialVerificationAvailable(): Promise<boolean> {
+    await this.ensureSignedIn()
+
+    this.logger.info(
+      'Determining availability of digital credential verification',
+    )
+    const browser = this.digitalCredentialBrowser
+    const browserCanRequest =
+      browser.isApiAvailable() &&
+      SERVICE_DIGITAL_CREDENTIAL_PROTOCOLS.some((protocol) =>
+        browser.allowsProtocol(protocol),
+      )
+    if (!browserCanRequest) {
+      return false
+    }
+
+    const capabilities = await this.apiClient.getCapabilities()
+    return capabilities.canVerifyWithDigitalCredential
+  }
+
   /**
    * Queries the current identity verification status for the signed in user.
    *
@@ -593,6 +782,205 @@ export class DefaultSudoSecureIdVerificationClient
   }
 
   /**
+   * Fetches a digital credential presentation request bound to the page's
+   * origin, filtered to the protocols this browser supports.
+   *
+   * @returns The prepared request.
+   *
+   * @throws NotSignedInError
+   * @throws {@link DigitalCredentialNotSupportedError}
+   * @throws {@link IdentityAlreadyVerifiedError}
+   * @throws {@link IdentityCaptureRetriesExceededError}
+   * @throws {@link UnsupportedVerificationMethodError}
+   * @throws {@link ConsentRequiredError}
+   * @throws IllegalArgumentError
+   * @throws UnknownGraphQLError
+   * @throws ServiceError
+   * @throws FatalError
+   */
+  async prepareDigitalCredentialVerification(): Promise<DigitalCredentialVerificationRequest> {
+    await this.ensureSignedIn()
+
+    this.logger.info('Preparing digital credential verification')
+    const browser = this.digitalCredentialBrowser
+    if (!browser.isApiAvailable()) {
+      throw new DigitalCredentialNotSupportedError(
+        'This browser does not support the Digital Credentials API',
+      )
+    }
+
+    const initiated =
+      await this.apiClient.initiateDigitalCredentialVerification({
+        flow: DigitalCredentialFlow.DcApi,
+        origin: browser.origin(),
+      })
+    if (initiated.flow.__typename !== 'DcApiFlowRequest') {
+      throw new FatalError(
+        `Unexpected digital credential flow: ${initiated.flow.__typename}`,
+      )
+    }
+
+    // Some browsers reject the whole call if any entry has a protocol they do
+    // not recognise, so only the entries the browser allows are presented.
+    const requests = parseDigitalCredentialRequests(
+      initiated.flow.requestJson,
+    ).filter((entry) => browser.allowsProtocol(entry.protocol))
+    if (requests.length === 0) {
+      throw new DigitalCredentialNotSupportedError(
+        'This browser supports none of the protocols the service requested a digital credential in',
+      )
+    }
+
+    return new DigitalCredentialVerificationRequest(
+      new Date(initiated.expiryAtEpochSeconds * 1000),
+      requests,
+    )
+  }
+
+  /**
+   * Presents a prepared request through the browser's credential prompt, then
+   * submits the presented credential to the service for verification. Must be
+   * called synchronously from a user gesture handler.
+   *
+   * @param {DigitalCredentialVerificationRequest} request
+   *     A request returned by {@link prepareDigitalCredentialVerification}.
+   * @param {VerifyIdentityWithDigitalCredentialOptions} options
+   *     Abort signal for the browser's credential prompt.
+   *
+   * @returns Verification outcome.
+   *
+   * @throws NotSignedInError
+   * @throws IllegalArgumentError
+   * @throws {@link DigitalCredentialRequestExpiredError}
+   * @throws {@link DigitalCredentialCancelledError}
+   * @throws {@link DigitalCredentialRequestFailedError}
+   * @throws {@link DigitalCredentialVerificationFailedError}
+   * @throws {@link DigitalCredentialIssuerNotTrustedError}
+   * @throws {@link DigitalCredentialNotAcceptedError}
+   * @throws {@link DigitalCredentialNoLongerValidError}
+   * @throws {@link UnsupportedCountryError}
+   * @throws {@link RequiredIdentityInformationNotProvidedError}
+   * @throws UnknownGraphQLError
+   * @throws ServiceError
+   * @throws FatalError
+   */
+  async verifyIdentityWithDigitalCredential(
+    request: DigitalCredentialVerificationRequest,
+    options: VerifyIdentityWithDigitalCredentialOptions = {},
+  ): Promise<DigitalCredentialVerificationOutcome> {
+    // Nothing is awaited before the browser is asked for a credential, so the
+    // request is made within the calling user gesture's activation. Sign-in is
+    // checked afterwards, before the credential is submitted.
+    this.logger.info('Verifying identity with a digital credential')
+    if (!(request instanceof DigitalCredentialVerificationRequest)) {
+      throw new IllegalArgumentError(
+        'Digital credential request was not prepared by prepareDigitalCredentialVerification',
+      )
+    }
+    if (isExpired(request.expiresAt)) {
+      throw new DigitalCredentialRequestExpiredError(
+        'Digital credential request has expired',
+      )
+    }
+    if (this.digitalCredentialBrowser.hasTransientActivation() === false) {
+      throw new DigitalCredentialRequestFailedError(
+        'verifyIdentityWithDigitalCredential must be called from a user gesture handler',
+      )
+    }
+
+    const response = await this.presentDigitalCredential(
+      request.requests,
+      options.signal,
+    )
+
+    // The service rejects a response for an expired request too, but not with
+    // a typed error.
+    if (isExpired(request.expiresAt)) {
+      throw new DigitalCredentialRequestExpiredError(
+        'Digital credential request expired before a credential was presented',
+      )
+    }
+    await this.ensureSignedIn()
+
+    const result = await this.apiClient.finalizeDigitalCredentialVerification({
+      response,
+    })
+    if (!result.residentialAddressRequired) {
+      return {
+        type: 'completed',
+        verifiedIdentity: VerifiedIdentityTransformer.toEntity(
+          result.verifiedIdentity,
+        ),
+      }
+    }
+
+    return {
+      type: 'residentialAddressRequired',
+      pending: new PendingDigitalCredentialVerification(
+        request.expiresAt,
+        response,
+      ),
+    }
+  }
+
+  /**
+   * Completes a digital credential verification that requires the user's
+   * residential address, by submitting the presentation again with the
+   * address.
+   *
+   * @param {PendingDigitalCredentialVerification} pending
+   *     The pending verification from a `residentialAddressRequired` outcome
+   *     of {@link verifyIdentityWithDigitalCredential}.
+   * @param {DigitalCredentialResidentialAddress} address
+   *     The user's residential address.
+   *
+   * @returns Verified identity results.
+   *
+   * @throws NotSignedInError
+   * @throws IllegalArgumentError
+   * @throws {@link DigitalCredentialRequestExpiredError}
+   * @throws {@link UnsupportedCountryError}
+   * @throws UnknownGraphQLError
+   * @throws ServiceError
+   * @throws FatalError
+   */
+  async completeDigitalCredentialVerification(
+    pending: PendingDigitalCredentialVerification,
+    address: DigitalCredentialResidentialAddress,
+  ): Promise<VerifiedIdentity> {
+    await this.ensureSignedIn()
+
+    this.logger.info(
+      'Completing digital credential verification with a residential address',
+    )
+    if (!(pending instanceof PendingDigitalCredentialVerification)) {
+      throw new IllegalArgumentError(
+        'Pending digital credential verification was not returned by verifyIdentityWithDigitalCredential',
+      )
+    }
+    // The service rejects a response for an expired request too, but not with
+    // a typed error.
+    if (isExpired(pending.expiresAt)) {
+      throw new DigitalCredentialRequestExpiredError(
+        'Pending digital credential verification has expired',
+      )
+    }
+
+    const result = await this.apiClient.finalizeDigitalCredentialVerification({
+      response: pending.response,
+      residentialAddress:
+        DigitalCredentialResidentialAddressTransformer.toGraphQL(address),
+    })
+    // The service only asks for an address when a submission has none.
+    if (result.residentialAddressRequired) {
+      throw new FatalError(
+        'Service required a residential address although one was supplied',
+      )
+    }
+    return VerifiedIdentityTransformer.toEntity(result.verifiedIdentity)
+  }
+
+  /**
    * Retrieves the content for identity data processing consent, for a given preferred language
    * (in RFC 5646 format) and content type.
    *
@@ -676,6 +1064,30 @@ export class DefaultSudoSecureIdVerificationClient
   }
 
   /**
+   * Requests a credential from the browser for the given requests. The browser
+   * is called before this first awaits, so it runs within the caller's user
+   * activation.
+   *
+   * @returns The presented credential, serialised for the service.
+   */
+  private async presentDigitalCredential(
+    requests: readonly DigitalCredentialGetRequest[],
+    signal?: AbortSignal,
+  ): Promise<string> {
+    let credential: unknown
+    try {
+      credential = await this.digitalCredentialBrowser.get(requests, signal)
+    } catch (err) {
+      // An abort the caller requested rejects with the caller's own reason.
+      if (signal?.aborted) {
+        throw signal.reason
+      }
+      throw toPresentationError(err)
+    }
+    return serializePresentedCredential(credential)
+  }
+
+  /**
    * Checks if user is signed in and invokes callback if needed.
    * Only performs check if callback is configured.
    *
@@ -688,4 +1100,8 @@ export class DefaultSudoSecureIdVerificationClient
       throw new NotSignedInError()
     }
   }
+}
+
+function isExpired(expiresAt: Date): boolean {
+  return Date.now() >= expiresAt.getTime()
 }

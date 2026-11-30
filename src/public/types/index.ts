@@ -5,6 +5,7 @@
  */
 
 export * from './documentVerificationStatus'
+export * from './digitalCredentialVerification'
 export * from './idDocumentInfo'
 export * from './idDocumentType'
 export * from './sudoIdentityVerificationClientOptions'

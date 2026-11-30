@@ -107,6 +107,7 @@ describe('SudoSecureIdVerificationClient', () => {
         faceImageRequiredWithDocumentVerification: false,
         canInitiateDocumentCapture: false,
         consentRequired: false,
+        canVerifyWithDigitalCredential: false,
       })
 
       let supportedCountries = await client.listSupportedCountries()
@@ -142,6 +143,7 @@ describe('SudoSecureIdVerificationClient', () => {
         faceImageRequiredWithDocumentVerification: false,
         canInitiateDocumentCapture: false,
         consentRequired: false,
+        canVerifyWithDigitalCredential: false,
       })
 
       let isFaceImageRequiredWithDocumentVerification =
@@ -174,6 +176,7 @@ describe('SudoSecureIdVerificationClient', () => {
         faceImageRequiredWithDocumentVerification: false,
         canInitiateDocumentCapture: false,
         consentRequired: false,
+        canVerifyWithDigitalCredential: false,
       })
 
       let isFaceImageRequiredWithDocumentCapture =
@@ -206,6 +209,7 @@ describe('SudoSecureIdVerificationClient', () => {
         faceImageRequiredWithDocumentVerification: false,
         canInitiateDocumentCapture: true,
         consentRequired: false,
+        canVerifyWithDigitalCredential: false,
       })
 
       let canInitiateDocumentCapture =

@@ -12,6 +12,10 @@ import {
 import { v4 } from 'uuid'
 import {
   ConsentRequiredError,
+  DigitalCredentialIssuerNotTrustedError,
+  DigitalCredentialNoLongerValidError,
+  DigitalCredentialNotAcceptedError,
+  DigitalCredentialVerificationFailedError,
   IdentityAlreadyVerifiedError,
   IdentityCaptureRetriesExceededError,
   IdentityCaptureRetryBlockedError,
@@ -66,6 +70,14 @@ describe('Error Transformer Test Suite', () => {
     ${new IdentityDataRedactedError(errorMsg)}
     ${'sudoplatform.identity-verification.ConsentRequiredError'}
     ${new ConsentRequiredError(errorMsg)}
+    ${'sudoplatform.IV.DigitalCredentialVerificationFailedError'}
+    ${new DigitalCredentialVerificationFailedError(errorMsg)}
+    ${'sudoplatform.IV.DigitalCredentialIssuerNotTrustedError'}
+    ${new DigitalCredentialIssuerNotTrustedError(errorMsg)}
+    ${'sudoplatform.IV.DigitalCredentialNotAcceptedError'}
+    ${new DigitalCredentialNotAcceptedError(errorMsg)}
+    ${'sudoplatform.IV.DigitalCredentialNoLongerValidError'}
+    ${new DigitalCredentialNoLongerValidError(errorMsg)}
   `(
     'converts $appSyncErrorType to $expectedErrorType',
     ({ appSyncErrorType, expectedErrorType }) => {

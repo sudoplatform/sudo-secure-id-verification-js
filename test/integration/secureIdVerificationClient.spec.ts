@@ -26,6 +26,7 @@ import { existsSync, readFileSync } from 'fs'
 import { v4 } from 'uuid'
 import {
   DefaultSudoSecureIdVerificationClient,
+  DigitalCredentialNotSupportedError,
   DocumentVerificationStatus,
   IdDocument,
   IdDocumentType,
@@ -284,6 +285,15 @@ describe('SudoSecureIdVerificationClient', () => {
         const consentRequired: boolean =
           await client.isConsentRequiredForVerification()
         expect(typeof consentRequired).toBe('boolean')
+      }, 20000)
+
+      it('digital credential verification is unavailable without the Digital Credentials API', async () => {
+        await expect(
+          client.isDigitalCredentialVerificationAvailable(),
+        ).resolves.toBe(false)
+        await expect(
+          client.prepareDigitalCredentialVerification(),
+        ).rejects.toBeInstanceOf(DigitalCredentialNotSupportedError)
       }, 20000)
     })
 

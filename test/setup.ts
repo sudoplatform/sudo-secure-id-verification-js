@@ -45,7 +45,7 @@ class TextDecoderWrapper {
 
 // Setup global polyfills for jsdom environment
 global.TextEncoder = TextEncoderWrapper as any
-global.TextDecoder = TextDecoderWrapper as any
+global.TextDecoder = TextDecoderWrapper
 
 // Setup crypto - use Object.defineProperty to override read-only property
 Object.defineProperty(global, 'crypto', {

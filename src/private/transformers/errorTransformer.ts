@@ -10,6 +10,10 @@ import {
 } from '@sudoplatform/sudo-common'
 import {
   ConsentRequiredError,
+  DigitalCredentialIssuerNotTrustedError,
+  DigitalCredentialNoLongerValidError,
+  DigitalCredentialNotAcceptedError,
+  DigitalCredentialVerificationFailedError,
   IdentityAlreadyVerifiedError,
   IdentityCaptureRetriesExceededError,
   IdentityCaptureRetryBlockedError,
@@ -59,6 +63,14 @@ export class ErrorTransformer {
         return new IdentityDataRedactedError(error.message)
       case 'sudoplatform.identity-verification.ConsentRequiredError':
         return new ConsentRequiredError(error.message)
+      case 'sudoplatform.IV.DigitalCredentialVerificationFailedError':
+        return new DigitalCredentialVerificationFailedError(error.message)
+      case 'sudoplatform.IV.DigitalCredentialIssuerNotTrustedError':
+        return new DigitalCredentialIssuerNotTrustedError(error.message)
+      case 'sudoplatform.IV.DigitalCredentialNotAcceptedError':
+        return new DigitalCredentialNotAcceptedError(error.message)
+      case 'sudoplatform.IV.DigitalCredentialNoLongerValidError':
+        return new DigitalCredentialNoLongerValidError(error.message)
       default:
         return mapGraphQLToClientError(error)
     }

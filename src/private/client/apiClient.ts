@@ -20,6 +20,9 @@ import {
   CaptureAndVerifyIdentityDocumentMutation,
   CheckIdentityVerificationDocument,
   CheckIdentityVerificationQuery,
+  FinalizeDigitalCredentialVerificationDocument,
+  FinalizeDigitalCredentialVerificationInput,
+  FinalizeDigitalCredentialVerificationMutation,
   GetIdentityDataProcessingConsentContentDocument,
   GetIdentityDataProcessingConsentContentQuery,
   GetIdentityDataProcessingConsentStatusDocument,
@@ -33,6 +36,9 @@ import {
   IdentityDataProcessingConsentStatus,
   IdentityDocumentCaptureInitiationResponse,
   IdentityVerificationCapabilities,
+  InitiateDigitalCredentialVerificationDocument,
+  InitiateDigitalCredentialVerificationInput,
+  InitiateDigitalCredentialVerificationMutation,
   InitiateIdentityDocumentCaptureDocument,
   InitiateIdentityDocumentCaptureMutation,
   ProvideIdentityDataProcessingConsentDocument,
@@ -51,6 +57,40 @@ import { ErrorTransformer } from '../transformers/errorTransformer'
 import { configNamespace } from '../config'
 import { GraphQLClient } from '@sudoplatform/sudo-user'
 import { GraphQLError } from 'graphql'
+
+/**
+ * The digital credential request selected by InitiateDigitalCredentialVerification.
+ */
+export type InitiatedDigitalCredentialRequest = NonNullable<
+  InitiateDigitalCredentialVerificationMutation['initiateDigitalCredentialVerification']
+>
+
+/**
+ * The outcome of submitting a presented digital credential.
+ */
+export type FinalizeDigitalCredentialVerificationResult =
+  | { residentialAddressRequired: false; verifiedIdentity: VerifiedIdentity }
+  | { residentialAddressRequired: true }
+
+const RESIDENTIAL_ADDRESS_REQUIRED_ERROR_TYPE =
+  'sudoplatform.IV.DigitalCredentialResidentialAddressRequiredError'
+
+/**
+ * The service error type of a GraphQL error, whether it is returned in a
+ * result or thrown by the GraphQL client.
+ */
+function graphQLErrorTypeOf(err: unknown): string | undefined {
+  if (typeof err !== 'object' || err === null) {
+    return undefined
+  }
+  if ('graphQLErrors' in err && Array.isArray(err.graphQLErrors)) {
+    return graphQLErrorTypeOf(err.graphQLErrors[0])
+  }
+  if ('errorType' in err && typeof err.errorType === 'string') {
+    return err.errorType
+  }
+  return undefined
+}
 
 /**
  * AppSync wrapper to use to invoke Sudo Secure ID Verification Service APIs.
@@ -329,6 +369,83 @@ export class ApiClient {
       return result.data.initiateIdentityDocumentCapture
     } else {
       throw new FatalError('unable to initiate identity document capture')
+    }
+  }
+
+  public async initiateDigitalCredentialVerification(
+    input: InitiateDigitalCredentialVerificationInput,
+  ): Promise<InitiatedDigitalCredentialRequest> {
+    let result
+    try {
+      result =
+        await this._client.mutate<InitiateDigitalCredentialVerificationMutation>(
+          {
+            mutation: InitiateDigitalCredentialVerificationDocument,
+            variables: { input },
+          },
+        )
+    } catch (err: unknown) {
+      const networkError = err as GraphQLNetworkError
+      throw this.convertAllErrors(networkError, err)
+    }
+
+    const error = result.errors?.[0]
+    if (error) {
+      throw ErrorTransformer.toClientError(error)
+    }
+
+    if (result.data?.initiateDigitalCredentialVerification) {
+      return result.data.initiateDigitalCredentialVerification
+    } else {
+      throw new FatalError('unable to initiate digital credential verification')
+    }
+  }
+
+  /**
+   * Submits a presented digital credential for verification.
+   *
+   * @returns The verification result, or `residentialAddressRequired` when
+   *     the service requires a residential address the credential does not
+   *     carry and none was given. The same response may then be submitted
+   *     again with an address.
+   */
+  public async finalizeDigitalCredentialVerification(
+    input: FinalizeDigitalCredentialVerificationInput,
+  ): Promise<FinalizeDigitalCredentialVerificationResult> {
+    let result
+    try {
+      result =
+        await this._client.mutate<FinalizeDigitalCredentialVerificationMutation>(
+          {
+            mutation: FinalizeDigitalCredentialVerificationDocument,
+            variables: { input },
+          },
+        )
+    } catch (err: unknown) {
+      if (graphQLErrorTypeOf(err) === RESIDENTIAL_ADDRESS_REQUIRED_ERROR_TYPE) {
+        return { residentialAddressRequired: true }
+      }
+      const networkError = err as GraphQLNetworkError
+      throw this.convertAllErrors(networkError, err)
+    }
+
+    const error = result.errors?.[0]
+    if (error) {
+      if (
+        graphQLErrorTypeOf(error) === RESIDENTIAL_ADDRESS_REQUIRED_ERROR_TYPE
+      ) {
+        return { residentialAddressRequired: true }
+      }
+      throw ErrorTransformer.toClientError(error)
+    }
+
+    if (result.data?.finalizeDigitalCredentialVerification) {
+      return {
+        residentialAddressRequired: false,
+        verifiedIdentity: result.data.finalizeDigitalCredentialVerification,
+      }
+    } else {
+      throw new FatalError('unable to finalize digital credential verification')
     }
   }
 
